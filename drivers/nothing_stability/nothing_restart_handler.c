@@ -51,7 +51,7 @@ static int nothing_notifier_panic(struct notifier_block *this, unsigned long eve
 static int nothing_notifier_reboot(struct notifier_block *this, unsigned long event,
 			      void *ptr)
 {
-	char reboot_msg[MAX_SZ_DIAG_ERR_MSG];
+	char reboot_msg[MAX_SZ_DIAG_ERR_MSG] = "Reboot";
 	pr_warn("%s: Get reboot notify", __func__);
 	if (ptr)
 		snprintf(reboot_msg, rst_msg_size - 1, "Reboot: %s", (char *)ptr);
@@ -63,7 +63,7 @@ static int nothing_notifier_reboot(struct notifier_block *this, unsigned long ev
 static int nothing_notifier_restart(struct notifier_block *this, unsigned long event,
 			      void *ptr)
 {
-	char reboot_msg[MAX_SZ_DIAG_ERR_MSG];
+	char reboot_msg[MAX_SZ_DIAG_ERR_MSG] = "Reboot";
 	pr_warn("%s: Get restart notify", __func__);
 	if (ptr)
 		snprintf(reboot_msg, rst_msg_size - 1, "Reboot: %s", (char *)ptr);
@@ -121,8 +121,8 @@ static int nothing_restart_info_probe(struct platform_device *pdev)
 	nt_poweroff_notify->reboot_nb.priority = 255;
 	register_reboot_notifier(&nt_poweroff_notify->reboot_nb);
 
-	nt_poweroff_notify->reboot_nb.notifier_call = nothing_notifier_restart;
-	nt_poweroff_notify->reboot_nb.priority = 201;
+	nt_poweroff_notify->restart_nb.notifier_call = nothing_notifier_restart;
+	nt_poweroff_notify->restart_nb.priority = 201;
 	register_restart_handler(&nt_poweroff_notify->restart_nb);
 
 	platform_set_drvdata(pdev, nt_poweroff_notify);
