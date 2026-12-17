@@ -45,6 +45,7 @@ struct pmic_pon_log_dev {
 	int				nvmem_count;
 	int				sdam_fifo_count;
 	int				pon_fault_detected;
+	int				pon_fault_skip;
 	int				pon_panic_enable;
 };
 
@@ -493,8 +494,13 @@ static int pmic_pon_log_parse_entry(const struct pmic_pon_log_entry *entry,
 		ipc_log_string(ipc_log, "State=Unknown (0x%02X); %s\n",
 				entry->state, buf);
 
-	if (strstr(buf, "S3_RESET_REASON=FAULT_N") || strstr(buf, "GP_FAULT") || strstr(buf, "PBS_NACK")) {
+	if (strstr(buf, "S3_RESET_REASON=FAULT_N") || strstr(buf, "GP_FAULT") || strstr(buf, "PBS_NACK") ||
+	    strstr(buf, "OVLO")) {
 		pon_dev->pon_fault_detected = 1;
+	}
+
+	if (strstr(buf, "RESTART_PON")) {
+		pon_dev->pon_fault_skip = 1;
 	}
 
 	return 0;
@@ -538,6 +544,9 @@ static int pmic_pon_log_parse(struct pmic_pon_log_dev *pon_dev)
 				- pon_dev->log_max_entries * FIFO_ENTRY_SIZE;
 	if (fifo_index_start < 0)
 		fifo_index_start += FIFO_SIZE * pon_dev->sdam_fifo_count;
+
+	pon_dev->pon_fault_skip = 0;
+	pon_dev->pon_fault_detected = 0;
 
 	for (i = 0; i < pon_dev->log_max_entries; i++) {
 		index = fifo_index_start + i * FIFO_ENTRY_SIZE;
@@ -660,11 +669,16 @@ static ssize_t pon_fault_detected_show(struct device *dev,
                                       struct device_attribute *attr,
                                       char *buf)
 {
-    struct pmic_pon_log_dev *pon_dev = dev_get_drvdata(dev);
-    if (!pon_dev)
-        return -EINVAL;
+	struct pmic_pon_log_dev *pon_dev = dev_get_drvdata(dev);
 
-    return scnprintf(buf, PAGE_SIZE, "%d\n", pon_dev->pon_fault_detected);
+	if (!pon_dev)
+		return -EINVAL;
+
+	pr_info("pon_fault_detected_show: %d %d\n",
+		pon_dev->pon_fault_detected, pon_dev->pon_fault_skip);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 (pon_dev->pon_fault_detected && !pon_dev->pon_fault_skip));
 }
 
 static DEVICE_ATTR_RO(pon_fault_detected);
