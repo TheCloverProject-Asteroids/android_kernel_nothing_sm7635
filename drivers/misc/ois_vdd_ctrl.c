@@ -134,6 +134,8 @@ static int ois_vdd_ctrl_probe(struct platform_device *pdev){
 	int ret;
 
 	ois_vdd_info = kzalloc(sizeof(struct ois_vdd_ctrl_info), GFP_KERNEL);
+	if (!ois_vdd_info)
+		return -ENOMEM;
 	ois_vdd_info->pdev = pdev;
 	ois_vdd_info->ois_vdd_class = &ois_vdd_class;
 
@@ -154,7 +156,7 @@ static int ois_vdd_ctrl_probe(struct platform_device *pdev){
 	return ret;
 err:
 	kfree(ois_vdd_info);
-	return ret;
+	return -ENODEV;
 }
 
 static const struct of_device_id ois_vdd_ctrl_of_match[] = {
