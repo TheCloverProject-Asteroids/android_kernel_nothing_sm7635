@@ -18,6 +18,12 @@
 
 #define FSA4480_I2C_NAME	"fsa4480-driver"
 
+#define ID_DIO4482              0xF3
+#define ID_DIO4483              0xF5
+#define ID_WAS4780              0x11
+#define ID_XDWHL1280            0x49
+#define ID_RXW6485              0x0
+
 #define FSA4480_DEVICE_ID       0x00
 #define FSA4480_SWITCH_STATUS   0x06
 #define FSA4480_FUNCTION_ENABLE 0x12
@@ -38,6 +44,13 @@
 #define FSA4480_DELAY_L_AGND    0x10
 #define FSA4480_RESET           0x1E
 
+#define RXW6485_MODE_CTRL              0x01
+
+#define RXW6485_SWITCH_USB             0x00
+#define RXW6485_SWITCH_HEADSET         0x02
+#define RXW6485_SWITCH_GND_MIC_SWAP    0x03
+#define RXW6485_SWITCH_OFF             0x07
+
 struct fsa4480_priv {
 	struct regmap *regmap;
 	struct device *dev;
@@ -51,19 +64,116 @@ struct fsa4480_priv {
 	u32 use_powersupply;
 };
 
-static int device_id = 0;
-static int g_dio4482_solution = 0;
+static u32 g_device_id = 0;
+static int g_fsa4480_odm_solution = 0;
 static int g_wcd_sleep_flag = 0;
 static bool dump_enable = true;
 
-bool is_dio4482(void)
+static unsigned int g_chip_index = 0;
+static const char * const g_ic_name[] = {
+    "dio4482",
+    "was4780",
+    "hl1280",
+    "rxw6485",
+    "otherchip",
+};
+
+enum {
+	CHIP_DIO,
+	CHIP_WSA,
+	CHIP_XDW,
+	CHIP_RXW,
+	CHIP_OTHER,
+};
+
+static int rxw6485_switch_to_usb(struct fsa4480_priv *fsa_priv)
 {
-	if (device_id == 0xF3)
+	int ret;
+
+	ret  = regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, RXW6485_SWITCH_OFF);
+	ret |= regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, RXW6485_SWITCH_USB);
+	return ret;
+}
+
+static int rxw6485_switch_to_headset(struct fsa4480_priv *fsa_priv)
+{
+	int ret;
+
+	ret  = regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, RXW6485_SWITCH_OFF);
+	ret |= regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, RXW6485_SWITCH_HEADSET);
+	return ret;
+}
+
+static int rxw6485_swap_gnd_mic(struct fsa4480_priv *fsa_priv)
+{
+	int ret;
+	u32 old_mode, new_mode;
+
+	regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &old_mode);
+	new_mode = ((old_mode & 0x07) == RXW6485_SWITCH_HEADSET) ?
+		   RXW6485_SWITCH_GND_MIC_SWAP : RXW6485_SWITCH_HEADSET;
+	ret  = regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, RXW6485_SWITCH_OFF);
+	ret |= regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, new_mode);
+	return ret;
+}
+
+static int rxw6485_is_valid(struct fsa4480_priv *fsa_priv)
+{
+	u32 old_value;
+	u32 new_value;
+
+	regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &old_value);
+	if ((old_value & 0x01) == 0)
+		regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, old_value | 0x01);
+	else
+		regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, old_value & 0xFE);
+
+	regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &new_value);
+	if (new_value == old_value) {
+		g_fsa4480_odm_solution = 1;
+		return 1;
+	}
+	regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, old_value);
+	return 0;
+}
+
+static bool is_dio4482(void)
+{
+	if ((g_device_id == ID_DIO4482) || (g_device_id == ID_DIO4483))
 		return true;
 
 	return false;
 }
-EXPORT_SYMBOL_GPL(is_dio4482);
+
+static bool is_was4780(void)
+{
+	if (g_device_id == ID_WAS4780)
+		return true;
+
+	return false;
+}
+
+static bool is_xdwhl1280(void)
+{
+	if (g_device_id == ID_XDWHL1280)
+		return true;
+
+	return false;
+}
+
+static bool is_rxw6485(void)
+{
+	if (g_chip_index == CHIP_RXW)
+		return true;
+
+	return false;
+}
+
+bool is_fsa4480_odm_method(void)
+{
+	return is_dio4482() || is_was4780() || is_xdwhl1280() || is_rxw6485();
+}
+EXPORT_SYMBOL_GPL(is_fsa4480_odm_method);
 
 int odm_wcd_sleep_before(void)
 {
@@ -84,9 +194,9 @@ static int is_odm_wcd_sleep_state(void)
 	return g_wcd_sleep_flag;
 }
 
-int is_dio4482_solution(void)
+static int is_fsa4480_odm_solution(void)
 {
-	return !!g_dio4482_solution;
+	return !!g_fsa4480_odm_solution;
 }
 
 static void fsa_dump_reg(struct fsa4480_priv *fsa_priv)
@@ -209,6 +319,8 @@ static void fsa4480_usbc_update_settings(struct fsa4480_priv *fsa_priv,
 	/* FSA4480 chip hardware requirement */
 	usleep_range(50, 55);
 	regmap_write(fsa_priv->regmap, FSA4480_SWITCH_SETTINGS, switch_enable);
+	if (is_was4780())
+		usleep_range(200, 205);
 }
 
 static int fsa4480_usbc_event_changed_psupply(struct fsa4480_priv *fsa_priv,
@@ -234,6 +346,7 @@ static int fsa4480_usbc_event_changed_ucsi(struct fsa4480_priv *fsa_priv,
 				      unsigned long evt, void *ptr)
 {
 	struct device *dev;
+	u32 rc = 0;
 	enum typec_accessory acc = ((struct ucsi_glink_constat_info *)ptr)->acc;
 
 	if (!fsa_priv)
@@ -250,6 +363,16 @@ static int fsa4480_usbc_event_changed_ucsi(struct fsa4480_priv *fsa_priv,
 	switch (acc) {
 	case TYPEC_ACCESSORY_AUDIO:
 	case TYPEC_ACCESSORY_NONE:
+		if (is_xdwhl1280()) {
+			if (acc == TYPEC_ACCESSORY_AUDIO && fsa_priv->usbc_mode.counter == TYPEC_ACCESSORY_AUDIO) {
+				regmap_read(fsa_priv->regmap, FSA4480_JACK_STATUS, &rc);
+				dev_info(fsa_priv->dev, "%s: reg_0x07 = 0x%#x\n", __func__, rc);
+				if ((rc & 0x02) == 0x02) {
+					dev_info(dev, "%s: 3-pole open lr line\n", __func__);
+					regmap_write(fsa_priv->regmap, 0x04, 0x9F);
+				}
+			}
+		}
 		if (atomic_read(&(fsa_priv->usbc_mode)) == acc)
 			break; /* filter notifications received before */
 		atomic_set(&(fsa_priv->usbc_mode), acc);
@@ -297,14 +420,14 @@ static int dio4482_jack_detection(struct fsa4480_priv *fsa_priv)
 		need_sleep_more = 1;
 	}
 	msleep(500);
-	g_dio4482_solution = 0;
+	g_fsa4480_odm_solution = 0;
 
 	for (i = 0; i < 15; i++) {
 		regmap_read(fsa_priv->regmap, FSA4480_JACK_FLAG, &value);
 		if ((value & 0x4) == 0x4) {
 			regmap_read(fsa_priv->regmap, FSA4480_JACK_STATUS, &value);
 			if ((value & 0x1) != 0x1) {
-				g_dio4482_solution = 1;
+				g_fsa4480_odm_solution = 1;
 				for (j = 0; j < 20; j++) {
 					if (!is_odm_wcd_sleep_state()) {
 						break;
@@ -329,6 +452,112 @@ static int dio4482_jack_detection(struct fsa4480_priv *fsa_priv)
 		msleep(20);
 	}
 	return -1;
+}
+
+static int was4780_jack_detection(struct fsa4480_priv *fsa_priv)
+{
+	int i;
+	u32 value = 0;
+	int need_sleep_more = 0;
+	int j;
+	u32 ctl_value = 0;
+
+	for (j = 0; j < 20; j++) {
+		if (!is_odm_wcd_sleep_state()) {
+			break;
+		} else {
+			need_sleep_more = 1;
+		}
+		msleep(50);
+		dev_info(fsa_priv->dev, "%s: sleep 50ms j = %d\n", __func__, j);
+	}
+
+	fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
+	regmap_write(fsa_priv->regmap, FSA4480_FUNCTION_ENABLE, 0x0D);
+	g_fsa4480_odm_solution = 0;
+
+	for (i = 0; i < 10; i++) {
+		msleep(2);
+		regmap_read(fsa_priv->regmap, FSA4480_JACK_FLAG, &value);
+		if ((value & 0x04) == 0x04) {
+			dev_info(fsa_priv->dev, "%s: headset detected, reg[0x18]=0x%02x\n", __func__, value);
+			regmap_read(fsa_priv->regmap, FSA4480_SWITCH_CONTROL, &value);
+			ctl_value = (value & 0xE7);
+			regmap_write(fsa_priv->regmap, FSA4480_SWITCH_CONTROL, ctl_value);
+			dev_info(fsa_priv->dev, "%s: read reg[0x05]=0x%02x, set reg[0x05]=0x%02x\n", __func__, value, ctl_value);
+			if (need_sleep_more) {
+				msleep(50);
+				dev_info(fsa_priv->dev, "%s: sleep 50ms j = %d\n", __func__, j);
+			} else {
+				msleep(5);
+			}
+			regmap_read(fsa_priv->regmap, FSA4480_JACK_STATUS, &value);
+			dev_info(fsa_priv->dev, "%s: reg[0x17]=0x%02x\n", __func__, value);
+			if (value & 0x3)
+				return -1;
+
+			g_fsa4480_odm_solution = 1;
+			return 0;
+		} else {
+			dev_info(fsa_priv->dev, "%s: headset no detected, reg[0x18]=0x%02x, detecting\n", __func__, value);
+		}
+	}
+	regmap_read(fsa_priv->regmap, FSA4480_JACK_STATUS, &value);
+	dev_info(fsa_priv->dev, "%s: reg[0x17]=0x%02x\n", __func__, value);
+	return -1;
+}
+
+static void xdw1280_autoset_switch(struct fsa4480_priv *fsa_priv)
+{
+	u32 rc, reg;
+	u8 i = 0;
+	int need_sleep_more = 0;
+
+	if (!fsa_priv->regmap) {
+		dev_err(fsa_priv->dev, "%s: regmap invalid\n", __func__);
+		return;
+	}
+
+	for (i = 0; i < 20; i++) {
+		if (!is_odm_wcd_sleep_state()) {
+			break;
+		} else {
+			need_sleep_more = 1;
+		}
+		msleep(50);
+		dev_info(fsa_priv->dev, "%s: sleep 50ms i = %d\n", __func__, i);
+	}
+	fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
+
+	regmap_write(fsa_priv->regmap, FSA4480_FUNCTION_ENABLE, 0x09);
+	for (i = 0; i < 10; i++) {
+		usleep_range(10000, 10050);
+		regmap_read(fsa_priv->regmap, FSA4480_JACK_FLAG, &rc);
+		regmap_read(fsa_priv->regmap, FSA4480_FUNCTION_ENABLE, &reg);
+		if (((reg & 0x01) == 0) || (rc & 0x04)) {
+			dev_err(fsa_priv->dev, "%s: auto_det success\n", __func__);
+			break;
+		}
+	}
+	if (need_sleep_more) {
+		msleep(50);
+		dev_info(fsa_priv->dev, "%s: need_sleep_more sleep 50ms\n", __func__);
+	} else {
+		msleep(5);
+	}
+	if (i >= 10) {
+		dev_err(fsa_priv->dev, "%s: auto_det fail\n", __func__);
+		fsa_dump_reg(fsa_priv);
+		fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
+		return;
+	}
+
+	regmap_read(fsa_priv->regmap, FSA4480_JACK_STATUS, &rc);
+	dev_err(fsa_priv->dev, "%s: auto_det reg_0x07 = 0x%#x\n", __func__, rc);
+	if ((rc & 0x02) == 0x02) {
+		dev_err(fsa_priv->dev, "%s: 3 pole detected close lr\n", __func__);
+		fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x87);
+	}
 }
 
 static int fsa4480_usbc_analog_setup_switches_psupply(
@@ -358,8 +587,8 @@ static int fsa4480_usbc_analog_setup_switches_psupply(
 		__func__, mode.intval != TYPEC_ACCESSORY_NONE, mode.intval);
 	atomic_set(&(fsa_priv->usbc_mode), mode.intval);
 
-	if (is_dio4482()) {
-		dev_info(fsa_priv->dev, "%s: dio4482 reset\n", __func__);
+	if (is_dio4482() || is_xdwhl1280()) {
+		dev_info(fsa_priv->dev, "%s: %s reset\n", __func__, g_ic_name[g_chip_index]);
 		regmap_write(fsa_priv->regmap, FSA4480_RESET, 0x01);
 		msleep(1);
 	}
@@ -384,6 +613,20 @@ static int fsa4480_usbc_analog_setup_switches_psupply(
 				dev_info(fsa_priv->dev, "%s: headset plug in on qcom solution\n", __func__);
 				fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
 			}
+		} else if (is_was4780()) {
+			dev_info(fsa_priv->dev, "%s: headset plug in on was4780\n", __func__);
+			if (was4780_jack_detection(fsa_priv)) {
+				dev_info(fsa_priv->dev, "%s: headset plug in on qcom solution\n", __func__);
+				regmap_write(fsa_priv->regmap, FSA4480_RESET, 0x01);
+				msleep(1);
+				fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
+			}
+		} else if (is_xdwhl1280()) {
+			dev_info(fsa_priv->dev, "%s: headset plug in on xdwhl1280 solution\n", __func__);
+			xdw1280_autoset_switch(fsa_priv);
+		} else if (is_rxw6485()) {
+			dev_info(fsa_priv->dev, "%s: headset plug in on rxw6485 solution\n", __func__);
+			rxw6485_switch_to_headset(fsa_priv);
 		} else {
 			dev_info(fsa_priv->dev, "%s: headset plug in on qcom solution\n", __func__);
 			fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
@@ -403,9 +646,13 @@ static int fsa4480_usbc_analog_setup_switches_psupply(
 		fsa4480_usbc_update_settings(fsa_priv, 0x18, 0x98);
 
 		dev_info(fsa_priv->dev, "%s: headset plug out\n", __func__);
-		if (is_dio4482()) {
+		if (is_dio4482() || is_xdwhl1280()) {
 			regmap_write(fsa_priv->regmap, FSA4480_FUNCTION_ENABLE, 0x00);
-			dev_info(fsa_priv->dev, "%s: headset plug out on dio4482, disable auto detection\n", __func__);
+			dev_info(fsa_priv->dev, "%s: headset plug out on %s, disable auto detection\n", __func__, g_ic_name[g_chip_index]);
+		}
+		if (is_rxw6485()) {
+			rxw6485_switch_to_usb(fsa_priv);
+			dev_info(fsa_priv->dev, "%s: headset plug out on %s\n", __func__, g_ic_name[g_chip_index]);
 		}
 		fsa_dump_reg(fsa_priv);
 		break;
@@ -439,8 +686,8 @@ static int fsa4480_usbc_analog_setup_switches_ucsi(
 	dev_dbg(dev, "%s: setting GPIOs active = %d\n",
 		__func__, mode != TYPEC_ACCESSORY_NONE);
 
-	if (is_dio4482()) {
-		dev_info(fsa_priv->dev, "%s: dio4482 reset\n", __func__);
+	if (is_dio4482() || is_xdwhl1280()) {
+		dev_info(fsa_priv->dev, "%s: %s reset\n", __func__, g_ic_name[g_chip_index]);
 		regmap_write(fsa_priv->regmap, FSA4480_RESET, 0x01);
 		msleep(1);
 	}
@@ -464,6 +711,20 @@ static int fsa4480_usbc_analog_setup_switches_ucsi(
 				dev_info(fsa_priv->dev, "%s: headset plug in on qcom solution\n", __func__);
 				fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
 			}
+		} else if (is_was4780()) {
+			dev_info(fsa_priv->dev, "%s: headset plug in on was4780\n", __func__);
+			if (was4780_jack_detection(fsa_priv)) {
+				dev_info(fsa_priv->dev, "%s: headset plug in on qcom solution\n", __func__);
+				regmap_write(fsa_priv->regmap, FSA4480_RESET, 0x01);
+				msleep(1);
+				fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
+			}
+		} else if (is_xdwhl1280()) {
+			dev_info(fsa_priv->dev, "%s: headset plug in on xdwhl1280 solution\n", __func__);
+			xdw1280_autoset_switch(fsa_priv);
+		} else if (is_rxw6485()) {
+			dev_info(fsa_priv->dev, "%s: headset plug in on rxw6485 solution\n", __func__);
+			rxw6485_switch_to_headset(fsa_priv);
 		} else {
 			dev_info(fsa_priv->dev, "%s: headset plug in on qcom solution\n", __func__);
 			fsa4480_usbc_update_settings(fsa_priv, 0x00, 0x9F);
@@ -486,9 +747,13 @@ static int fsa4480_usbc_analog_setup_switches_ucsi(
 		fsa4480_usbc_update_settings(fsa_priv, 0x18, 0x98);
 
 		dev_info(fsa_priv->dev, "%s: headset plug out\n", __func__);
-		if (is_dio4482()) {
+		if (is_dio4482() || is_xdwhl1280()) {
 			regmap_write(fsa_priv->regmap, FSA4480_FUNCTION_ENABLE, 0x00);
-			dev_info(fsa_priv->dev, "%s: headset plug out on dio4482, disable auto detection\n", __func__);
+			dev_info(fsa_priv->dev, "%s: headset plug out on %s, disable auto detection\n", __func__, g_ic_name[g_chip_index]);
+		}
+		if (is_rxw6485()) {
+			rxw6485_switch_to_usb(fsa_priv);
+			dev_info(fsa_priv->dev, "%s: headset plug out on %s\n", __func__, g_ic_name[g_chip_index]);
 		}
 		fsa_dump_reg(fsa_priv);
 		break;
@@ -656,8 +921,11 @@ int fsa4480_switch_event(struct device_node *node,
 			switch_control = 0x7;
 		fsa4480_usbc_update_settings(fsa_priv, switch_control, 0x9F);
 		#else
-		if (is_dio4482_solution()) {
-			dev_info(fsa_priv->dev, "%s: ignore mic-gnd swap event, because use dio4482 solution", __func__);
+		if (is_fsa4480_odm_solution()) {
+			if (is_rxw6485()) {
+				rxw6485_swap_gnd_mic(fsa_priv);
+			}
+			dev_info(fsa_priv->dev, "%s: ignore mic-gnd swap event, because use fsa4480_odm solution", __func__);
 		} else {
 			dev_info(fsa_priv->dev, "%s: processing mic-gnd swap event on qcom solution", __func__);
 			regmap_read(fsa_priv->regmap, FSA4480_SWITCH_CONTROL,
@@ -737,10 +1005,35 @@ static int fsa4480_probe(struct i2c_client *i2c,
 		goto err_data;
 	}
 
-	regmap_read(fsa_priv->regmap, FSA4480_DEVICE_ID, &device_id);
-	dev_info(fsa_priv->dev, "%s: usb switch device_id(%d)", __func__, device_id);
-	
+	regmap_read(fsa_priv->regmap, FSA4480_DEVICE_ID, &g_device_id);
+	if (g_device_id == ID_DIO4482) {
+		g_chip_index = CHIP_DIO;
+		dev_info(fsa_priv->dev, "%s: usb switch chip is DIO4482[0x%X]\n", __func__, g_device_id);
+	} else if (g_device_id == ID_DIO4483) {
+		g_chip_index = CHIP_DIO;
+		dev_info(fsa_priv->dev, "%s: usb switch chip is DIO4483[0x%X]\n", __func__, g_device_id);
+	} else if (g_device_id == ID_WAS4780) {
+		g_chip_index = CHIP_WSA;
+		dev_info(fsa_priv->dev, "%s: usb switch chip is WAS4780[0x%X]\n", __func__, g_device_id);
+	} else if (g_device_id == ID_XDWHL1280) {
+		g_chip_index = CHIP_XDW;
+		dev_info(fsa_priv->dev, "%s: usb switch chip is XDWHL1280[0x%X]\n", __func__, g_device_id);
+	} else if ((g_device_id == ID_RXW6485) && (rxw6485_is_valid(fsa_priv) != 0)) {
+		g_chip_index = CHIP_RXW;
+		dev_info(fsa_priv->dev, "%s: usb switch chip is RXW6485[0x%X]\n", __func__, g_device_id);
+	} else {
+		g_chip_index = CHIP_OTHER;
+		dev_info(fsa_priv->dev, "%s: usb switch chip is FSA4480 or other[0x%X]\n", __func__, g_device_id);
+	}
+	if (is_xdwhl1280()) {
+		regmap_write(fsa_priv->regmap, FSA4480_RESET, 0x01);
+		msleep(2);
+	}
 	fsa4480_update_reg_defaults(fsa_priv->regmap);
+	if (is_was4780()) {
+		regmap_write(fsa_priv->regmap, FSA4480_RESET, 0x01);
+		msleep(1);
+	}
 	devm_regmap_qti_debugfs_register(fsa_priv->dev, fsa_priv->regmap);
 
 	fsa_priv->nb.notifier_call = fsa4480_usbc_event_changed;
@@ -811,9 +1104,9 @@ static void fsa4480_remove(struct i2c_client *i2c)
 	if (!fsa_priv)
 		return;
 
-	if (is_dio4482()) {
+	if (is_dio4482() || is_xdwhl1280()) {
 		regmap_write(fsa_priv->regmap, FSA4480_FUNCTION_ENABLE, 0x00);
-		dev_info(fsa_priv->dev, "%s: disable dio4482 auto detection\n", __func__);
+		dev_info(fsa_priv->dev, "%s: disable %s auto detection\n", __func__, g_ic_name[g_chip_index]);
 	}
 
 	if (fsa_priv->use_powersupply) {
