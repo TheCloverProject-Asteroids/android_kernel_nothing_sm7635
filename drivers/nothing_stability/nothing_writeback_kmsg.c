@@ -19,9 +19,12 @@
 #include <linux/kdev_t.h>
 #include <linux/uio.h>
 #include <linux/version.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include "include/nothing_writeback_kmsg.h"
 
 static struct task_struct *tsk;
+static struct proc_dir_entry *nt_proc_dir;
 static struct device *nt_sys_dev;
 static struct class *nt_sys_dev_class;
 static dev_t nt_sys_device_devt;
@@ -399,6 +402,56 @@ static ssize_t boot_stage_systemserver_store(struct device *dev,
 
 static DEVICE_ATTR(boot_stage_systemserver, 0664, boot_stage_systemserver_show, boot_stage_systemserver_store);
 
+static int boot_count_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%d\n", nt_kmsg_header.boot_count);
+	return 0;
+}
+
+#if IS_ENABLED(CONFIG_ARCH_QCOM)
+static int bootloader_count_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%d\n", nt_uefi_header.bootloader_count);
+	return 0;
+}
+#endif
+
+static int nt_reserve_log_procfs_create(void)
+{
+	nt_proc_dir = proc_mkdir("nt_reserve_kernel_log", NULL);
+	if (!nt_proc_dir) {
+		NT_rkl_err_print("procfs dir creation failed\n");
+		return 1;
+	}
+
+	if (!proc_create_single("boot_count", 0444, nt_proc_dir, boot_count_proc_show)) {
+		NT_rkl_err_print("procfs boot_count file creation failed\n");
+		goto out;
+	}
+
+#if IS_ENABLED(CONFIG_ARCH_QCOM)
+	if (!proc_create_single("bootloader_count", 0444, nt_proc_dir, bootloader_count_proc_show)) {
+		NT_rkl_err_print("procfs bootloader_count file creation failed\n");
+		goto out;
+	}
+#endif
+
+	return 0;
+
+out:
+	remove_proc_subtree("nt_reserve_kernel_log", NULL);
+	nt_proc_dir = NULL;
+	return 1;
+}
+
+static void nt_reserve_log_procfs_remove(void)
+{
+	if (nt_proc_dir) {
+		remove_proc_subtree("nt_reserve_kernel_log", NULL);
+		nt_proc_dir = NULL;
+	}
+}
+
 int create_NT_device(void) {
 
 	nt_sys_device_devt = MKDEV(NT_MAJOR, NT_MINOR);
@@ -474,6 +527,10 @@ static int NT_reserve_kernel_log_main(void *arg)
 		NT_rkl_err_print("Init header failed!\n");
 		return 1;
 	}
+
+	if (nt_reserve_log_procfs_create())
+		NT_rkl_err_print("Failed to create reserve log procfs!\n");
+
 	write_back_kernel_boot_log(&target_partition_file);
 
 	remove_NT_device();
@@ -495,6 +552,7 @@ module_init(NT_reserve_kernel_log_init);
 
 static void __exit NT_reserve_kernel_log_exit(void)
 {
+	nt_reserve_log_procfs_remove();
 	NT_rkl_info_print("Hello bye~bye!\n");
 }
 module_exit(NT_reserve_kernel_log_exit);
