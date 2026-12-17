@@ -1626,19 +1626,6 @@ static int ics_haptic_probe(struct i2c_client *client, const struct i2c_device_i
 	initialize_chip(haptic_data);
 	INIT_WORK(&haptic_data->brake_guard_work, brake_guard_work_routine);
 
-	// register irq handler
-	if (gpio_is_valid(haptic_data->gpio_irq))
-	{
-		ret = devm_request_threaded_irq(dev, gpio_to_irq(haptic_data->gpio_irq),
-			NULL, ics_haptic_irq_handler, IRQF_TRIGGER_LOW | IRQF_ONESHOT | IRQF_SHARED,
-			ICS_HAPTIC_NAME, haptic_data);
-		if (ret < 0) 
-		{
-			ics_err("%s: failed to request threaded irq! ret = %d\n", __func__, ret);
-			goto probe_err;
-		}
-	}
-
 	// initialize sfdc misc device
 	ret = sfdc_misc_register(haptic_data);
 	if (ret < 0)
@@ -1673,6 +1660,19 @@ static int ics_haptic_probe(struct i2c_client *client, const struct i2c_device_i
 	proc_create_data("lra_resistance", 0664, haptic_proc_dir, &haptic_lra_resistance_fops, haptic_data);
 	proc_create_data("gpp", 0664, haptic_proc_dir, &haptic_gpp_fops, haptic_data);
 #endif
+
+	// register irq handler
+	if (gpio_is_valid(haptic_data->gpio_irq))
+	{
+		ret = devm_request_threaded_irq(dev, gpio_to_irq(haptic_data->gpio_irq),
+			NULL, ics_haptic_irq_handler, IRQF_TRIGGER_LOW | IRQF_ONESHOT | IRQF_SHARED,
+			ICS_HAPTIC_NAME, haptic_data);
+		if (ret < 0)
+		{
+			ics_err("%s: failed to request threaded irq! ret = %d\n", __func__, ret);
+			goto probe_err;
+		}
+	}
 
 	return 0;
 
