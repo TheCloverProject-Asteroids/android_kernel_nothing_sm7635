@@ -119,16 +119,20 @@ static int rxw6485_swap_gnd_mic(struct fsa4480_priv *fsa_priv)
 
 static int rxw6485_is_valid(struct fsa4480_priv *fsa_priv)
 {
-	u32 old_value;
-	u32 new_value;
+	u32 old_value = 0;
+	u32 new_value = 0;
 
-	regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &old_value);
+	if (regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &old_value) < 0)
+		return 0;
 	if ((old_value & 0x01) == 0)
 		regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, old_value | 0x01);
 	else
 		regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, old_value & 0xFE);
 
-	regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &new_value);
+	if (regmap_read(fsa_priv->regmap, RXW6485_MODE_CTRL, &new_value) < 0) {
+		regmap_write(fsa_priv->regmap, RXW6485_MODE_CTRL, old_value);
+		return 0;
+	}
 	if (new_value == old_value) {
 		g_fsa4480_odm_solution = 1;
 		return 1;
@@ -1005,8 +1009,12 @@ static int fsa4480_probe(struct i2c_client *i2c,
 		goto err_data;
 	}
 
-	regmap_read(fsa_priv->regmap, FSA4480_DEVICE_ID, &g_device_id);
-	if (g_device_id == ID_DIO4482) {
+	rc = regmap_read(fsa_priv->regmap, FSA4480_DEVICE_ID, &g_device_id);
+	if (rc < 0) {
+		dev_err(fsa_priv->dev, "%s: Failed to read device ID: %d\n", __func__, rc);
+		g_device_id = 0;
+		g_chip_index = CHIP_OTHER;
+	} else if (g_device_id == ID_DIO4482) {
 		g_chip_index = CHIP_DIO;
 		dev_info(fsa_priv->dev, "%s: usb switch chip is DIO4482[0x%X]\n", __func__, g_device_id);
 	} else if (g_device_id == ID_DIO4483) {
